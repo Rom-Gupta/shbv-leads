@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<script>window.__APP_VERSION_MARKER__ = '20261116071330';</script>
+<script>window.__APP_VERSION_MARKER__ = '20261123052100';</script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>SHBV Lead Manager</title>
@@ -4359,6 +4359,7 @@ function computeWeeklyStats(start, end){
       }
       (a.log||[]).forEach(log=>{
         if(!inRange(log.timestamp, start, end)) return;
+        if(log.handoff) return;
         if(log.status==='visited') byTeam[a.team].visited++;
         if(log.status==='partial_sale'){ byTeam[a.team].partial++; bySales[key].partial++; }
         if(log.status==='sale'){ byTeam[a.team].sale++; bySales[key].sale++; }
@@ -5323,6 +5324,7 @@ function saleEventsOnDate(l, date){
   const out = [];
   (l.assignments||[]).forEach(a=>{
     (a.log||[]).forEach(log=>{
+      if(log.handoff) return;
       if((log.status==='sale' || log.status==='partial_sale') && log.timestamp.slice(0,10)===date) out.push({log, status:log.status});
     });
     if(a.status==='sale'){
@@ -6108,7 +6110,7 @@ function renderLeadDetail(lead, focusAssignId, mode){
             <button class="btn btn-brass btn-sm confirmRevisitBtn" data-assign="${a.id}" data-lead-id="${lead.id}">Confirm Revisit</button>
           </div>
         ` : ''}
-        ${(mine || isHead) && a.status!=='sale' && a.status!=='lost' ? `
+        ${(mine || isHead) && a.status!=='lost' ? `
           <button class="btn btn-ghost btn-sm toggleShareBtn" data-assign="${a.id}" style="margin-top:6px;">${isHead ? '🔄 Hand off to another salesperson' : '🔄 Share with Teammate'}</button>
           <div class="assign-block hidden" id="shareForm-${a.id}" style="margin-top:8px;">
             <label>Hand this lead to</label>
@@ -7334,7 +7336,8 @@ function bindModalHandlers(lead){
       a.log.push({
         timestamp:new Date().toISOString(), author:SESSION.role==='head' ? `${SESSION.name} (Head)` : SESSION.name,
         remarks: `Handed off from ${fromPerson} to ${newPerson}${note?`: "${note}"`:''}`,
-        status: a.status
+        status: a.status,
+        handoff: true // administrative entry — must never count as a sale / partial-sale event
       });
       await saveLeads(LEADS);
       toast(`Shared with ${newPerson}`);

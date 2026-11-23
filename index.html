@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<script>window.__APP_VERSION_MARKER__ = '20261123052100';</script>
+<script>window.__APP_VERSION_MARKER__ = '20261123052204';</script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>SHBV Lead Manager</title>
@@ -6110,7 +6110,7 @@ function renderLeadDetail(lead, focusAssignId, mode){
             <button class="btn btn-brass btn-sm confirmRevisitBtn" data-assign="${a.id}" data-lead-id="${lead.id}">Confirm Revisit</button>
           </div>
         ` : ''}
-        ${(mine || isHead) && a.status!=='lost' ? `
+        ${(mine || isHead) ? `
           <button class="btn btn-ghost btn-sm toggleShareBtn" data-assign="${a.id}" style="margin-top:6px;">${isHead ? '🔄 Hand off to another salesperson' : '🔄 Share with Teammate'}</button>
           <div class="assign-block hidden" id="shareForm-${a.id}" style="margin-top:8px;">
             <label>Hand this lead to</label>

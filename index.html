@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<script>window.__APP_VERSION_MARKER__ = '20261201121837';</script>
+<script>window.__APP_VERSION_MARKER__ = '20261201122552';</script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>SHBV Lead Manager</title>
@@ -4606,7 +4606,7 @@ function viewAllLeads(){
   return `
   ${SESSION.role==='head' ? `<button class="btn btn-ghost btn-sm" id="exportFullBackupBtn" style="margin-bottom:12px;">⬇ Full Data Backup (JSON — every detail)</button>` : ''}
   <button class="btn btn-ghost btn-sm" id="exportFilteredCsvBtn" style="margin-bottom:12px;">⬇ Download Filtered Leads (CSV)</button>
-  ${SESSION.role==='head' ? `<button class="btn btn-ghost btn-sm" id="marketingReportBtn" style="margin-bottom:12px;">📄 Marketing Report (PDF)</button><div class="helper" style="margin:-6px 0 10px;">For the PDF: pick ONE marketing person above and set the "Added between" dates (the report period).</div>` : ''}
+  ${(SESSION.role==='head' || SESSION.role==='reception') ? `<button class="btn btn-ghost btn-sm" id="marketingReportBtn" style="margin-bottom:12px;">📄 Marketing Report (PDF)</button><div class="helper" style="margin:-6px 0 10px;">For the PDF: pick ONE marketing person above and set the "Added between" dates (the report period).</div>` : ''}
   <div class="searchbar"><input type="text" id="searchBox" placeholder="Search by name or phone..."></div>
   <div class="helper">Tap any filter to pick multiple values at once (e.g. two cities, or Lost + Sale Done together).</div>
   <div class="filter-row">
@@ -5202,7 +5202,7 @@ function computeMarketingReport(person, from, to){
   return {person, src, from, to, s1, s2, s3, s4, s5};
 }
 async function downloadMarketingReportPDF(){
-  if(SESSION.role!=='head') return;
+  if(SESSION.role!=='head' && SESSION.role!=='reception') return;
   const names = msGetValues('marketing');
   const from = (document.getElementById('filterDateFrom')||{}).value||'';
   const to = (document.getElementById('filterDateTo')||{}).value||'';

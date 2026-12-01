@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<script>window.__APP_VERSION_MARKER__ = '20261201122552';</script>
+<script>window.__APP_VERSION_MARKER__ = '20261201131744';</script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>SHBV Lead Manager</title>
@@ -847,6 +847,7 @@ function dedupeAssignments(l){
 }
 function normalizeLead(l){
   if(!Array.isArray(l.altPhones)) l.altPhones = [];
+  if(!Array.isArray(l.marketingRevisits)) l.marketingRevisits = [];
   if(!l.receptionLog) l.receptionLog = [];
   if(!l.assignments) l.assignments = [];
   if(!l.crossSellDismissed) l.crossSellDismissed = [];
@@ -5169,7 +5170,7 @@ function computeMarketingReport(person, from, to){
   const mine = LEADS.filter(l=> (l.source==='Physical Marketing' || l.source==='Digital Ad') && sourceDetailName(l)===person);
   const src = mine.length ? mine[0].source : 'Physical Marketing';
   const mk = (l,a,date,extra)=>Object.assign({name:l.name, phone:displayPhone(l.phone), added:istDateOf(l.createdAt), team:a?(a.team==='__rec'?'Reception':(TEAM_LABELS[a.team]||a.team)):'', sp:a?(a.salesperson||''):'', date, older: istDateOf(l.createdAt)<from}, extra||{});
-  const s1=[],s2=[],s3=[],s4=[]; let s5=0;
+  const s1=[],s2=[],s3=[],s4=[],s6=[]; let s5=0;
   mine.forEach(l=>{
     const added = istDateOf(l.createdAt);
     if(inR(added)){
@@ -5177,6 +5178,7 @@ function computeMarketingReport(person, from, to){
       const open = receptionHasPendingFollowup(l) || (l.assignments||[]).some(a=>a.status!=='sale' && a.status!=='lost');
       if(open) s5++;
     }
+    (l.marketingRevisits||[]).forEach(r=>{ if(inR(r.date)) s6.push({name:l.name, phone:displayPhone(l.phone), added:istDateOf(l.createdAt), date:r.date, remarks:r.remarks||'', loggedBy:r.loggedBy||''}); });
     { // Reception-level loss (customer marked lost by Reception, with or without a team referral)
       const r=l.receptionLog||[]; const e=r[r.length-1];
       if(e && e.status==='lost' && e.timestamp && inR(istDateOf(e.timestamp))) s3.push(mk(l,{team:'__rec', salesperson:e.author||''},istDateOf(e.timestamp),{reason:e.remarks||''}));
@@ -5199,7 +5201,8 @@ function computeMarketingReport(person, from, to){
   });
   const byDate=(x,y)=>x.date.localeCompare(y.date);
   s2.sort(byDate); s3.sort(byDate); s4.sort(byDate); s1.sort((x,y)=>x.added.localeCompare(y.added));
-  return {person, src, from, to, s1, s2, s3, s4, s5};
+  s6.sort((x,y)=>x.date.localeCompare(y.date));
+  return {person, src, from, to, s1, s2, s3, s4, s5, s6};
 }
 async function downloadMarketingReportPDF(){
   if(SESSION.role!=='head' && SESSION.role!=='reception') return;
@@ -5227,8 +5230,8 @@ async function downloadMarketingReportPDF(){
   doc.setFont('helvetica','normal'); doc.setFontSize(10); doc.setTextColor(215,225,222); doc.text(`${R.person}  |  ${R.src}  |  ${period}`,M,32);
   // KPI tiles
   const fullN=R.s4.filter(x=>x.full).length, partN=R.s4.length-fullN;
-  const kpis=[[R.s1.length,'Sites reported\nby marketing',TEAL],[R.s2.length,'Visited store\n(this period)',[200,130,20]],[R.s3.length,'Lost\n(this period)',[176,58,46]],[R.s4.length,'Sale / partial sale\n(this period)',[40,120,80]],[R.s5,'Reported this period,\nstill in follow-up',[60,100,160]]];
-  const tw=(W-2*M-4*3)/5; let y=48;
+  const kpis=[[R.s1.length,'Sites reported\nby marketing',TEAL],[R.s2.length,'Visited store\n(this period)',[200,130,20]],[R.s3.length,'Lost\n(this period)',[176,58,46]],[R.s4.length,'Sale / partial sale\n(this period)',[40,120,80]],[R.s6.length,'Site revisits\nby marketing',[120,90,150]],[R.s5,'Reported this period,\nstill in follow-up',[60,100,160]]];
+  const tw=(W-2*M-5*3)/6; let y=48;
   kpis.forEach((k,i)=>{ const x=M+i*(tw+3); doc.setDrawColor(200,208,205); doc.roundedRect(x,y,tw,24,1.5,1.5,'S'); doc.setTextColor(...k[2]); doc.setFont('helvetica','bold'); doc.setFontSize(20); doc.text(String(k[0]),x+tw/2,y+10,{align:'center'}); doc.setFont('helvetica','normal'); doc.setFontSize(7); doc.setTextColor(...SOFT); doc.text(k[1].split('\n'),x+tw/2,y+15.5,{align:'center'}); });
   y+=31;
   const older=R.s2.filter(x=>x.older).length;
@@ -5249,8 +5252,9 @@ async function downloadMarketingReportPDF(){
   section(2,'Visited the Store','Customers marked Visited inside the period, including leads reported in earlier months. Shown with the team and salesperson who dealt with them.',R.s2.length,['#','Customer / site','Phone','Lead added','Team / salesperson','Visited on','Status now'],R.s2.map((x,i)=>[i+1,x.name,x.phone,d(x.added),`${x.team}\n${x.sp}`,d(x.date),STATUS_LABELS[x.status]||x.status]),{0:{cellWidth:9}});
   section(3,'Lost','Sites marked Lost inside the period, whether the lead was reported this month or earlier, with the reason noted.',R.s3.length,['#','Customer / site','Phone','Lead added','Team / salesperson','Lost on','Reason'],R.s3.map((x,i)=>[i+1,x.name,x.phone,d(x.added),`${x.team}\n${x.sp}`,d(x.date),x.reason]),{0:{cellWidth:9}});
   section(4,'Sale Done & Partial Sale',`Sales reported inside the period, including leads reported earlier. ${fullN} sale(s), ${partN} partial sale(s).`,R.s4.length,['#','Customer / site','Phone','Lead added','Team / salesperson','Sale date','Outcome'],R.s4.map((x,i)=>[i+1,x.name,x.phone,d(x.added),`${x.team}\n${x.sp}`,d(x.date),x.outcome]),{0:{cellWidth:9}});
+  section(5,'Marketing Site Revisits','Times the marketing person went back to a site inside the period, as logged by Reception or Head.',R.s6.length,['#','Customer / site','Phone','Lead added','Revisit date','Logged by','Notes'],R.s6.map((x,i)=>[i+1,x.name,x.phone,d(x.added),d(x.date),x.loggedBy,x.remarks]),{0:{cellWidth:9}});
   if(y>250){ doc.addPage(); y=20; }
-  doc.setFont('helvetica','bold'); doc.setFontSize(12); doc.setTextColor(...TEAL); doc.text('05  Still in Follow-up',M,y); doc.text(String(R.s5),W-M,y,{align:'right'});
+  doc.setFont('helvetica','bold'); doc.setFontSize(12); doc.setTextColor(...TEAL); doc.text('06  Still in Follow-up',M,y); doc.text(String(R.s5),W-M,y,{align:'right'});
   doc.setDrawColor(...BRASS); doc.line(M,y+1.8,W-M,y+1.8);
   doc.setFont('helvetica','normal'); doc.setFontSize(8); doc.setTextColor(...SOFT); doc.text('Sites reported in this period that are not yet sold or lost and still have an open follow-up (count only).',M,y+6.5);
   const n=doc.getNumberOfPages();
@@ -6180,6 +6184,20 @@ function renderLeadDetail(lead, focusAssignId, mode){
   const visibleAssignments = isSales
     ? (lead.assignments||[]).filter(a=> isMyAssignment(a))
     : (lead.assignments||[]);
+  // Marketing-person site revisits (Physical Marketing leads only; Head + Reception log them)
+  if(lead.source==='Physical Marketing' && (SESSION.role==='head' || SESSION.role==='reception')){
+    const mrs = (lead.marketingRevisits||[]).slice().sort((x,y)=>String(y.date).localeCompare(String(x.date)));
+    html += `<div class="assign-block" id="mktRevisitSection" style="border-color:var(--brass);">
+      <div class="section-title" style="margin-top:0;">🚶 Marketing Revisits${mrs.length?` (${mrs.length})`:''}</div>
+      <div class="lead-meta" style="margin-bottom:8px;">Log each time the marketing person goes back to this site.</div>
+      ${mrs.length ? mrs.map(r=>`<div class="card" style="padding:8px 12px;margin-bottom:6px;"><div class="lead-meta"><b>${fmtDate(r.date)}</b> · ${esc(r.by||lead.marketingPersonName||'')} · logged by ${esc(r.loggedBy||'—')}</div>${r.remarks?`<div style="font-size:13px;margin-top:2px;">${esc(r.remarks)}</div>`:''}</div>`).join('') : `<div class="lead-meta" style="margin-bottom:8px;">No revisits logged yet.</div>`}
+      <div class="filter-row" style="align-items:center;">
+        <input type="date" id="mktRevisitDate" value="${new Date(Date.now()+19800000).toISOString().slice(0,10)}" style="width:auto;">
+        <input type="text" id="mktRevisitNote" placeholder="What happened? (optional)" style="flex:1;min-width:160px;">
+        <button class="btn btn-brass btn-sm" id="mktRevisitBtn" type="button">Log Revisit</button>
+      </div>
+    </div>`;
+  }
   html += `<div class="section-title" style="margin-top:16px;">${isSales ? 'Your Assignment' : 'Sales Team History'}</div>`;
   if(!visibleAssignments.length){
     html += `<div class="empty" style="padding:8px 0;">Not yet referred to any sales team.</div>`;
@@ -7553,6 +7571,20 @@ function bindModalHandlers(lead){
       closeModal();
       renderApp();
     });
+  });
+
+  const mktRevisitBtn = document.getElementById('mktRevisitBtn');
+  if(mktRevisitBtn) mktRevisitBtn.addEventListener('click', async ()=>{
+    if(SESSION.role!=='head' && SESSION.role!=='reception') return;
+    const date = document.getElementById('mktRevisitDate').value;
+    const remarks = (document.getElementById('mktRevisitNote').value||'').trim();
+    if(!date){ toast('Pick the revisit date.'); return; }
+    if(!Array.isArray(lead.marketingRevisits)) lead.marketingRevisits = [];
+    lead.marketingRevisits.push({date, remarks, by: lead.marketingPersonName||'', loggedBy: SESSION.name, loggedAt: new Date().toISOString()});
+    await saveLeads(LEADS);
+    toast('Revisit logged');
+    closeModal();
+    openLeadModal(lead.id, null, 'view', null);
   });
 
   const toggleEditLeadBtn = document.getElementById('toggleEditLeadBtn');

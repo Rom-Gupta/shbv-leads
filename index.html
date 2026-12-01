@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<script>window.__APP_VERSION_MARKER__ = '20261201121320';</script>
+<script>window.__APP_VERSION_MARKER__ = '20261201121837';</script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>SHBV Lead Manager</title>
@@ -5168,14 +5168,18 @@ function computeMarketingReport(person, from, to){
   const inR = d => d && d>=from && d<=to;
   const mine = LEADS.filter(l=> (l.source==='Physical Marketing' || l.source==='Digital Ad') && sourceDetailName(l)===person);
   const src = mine.length ? mine[0].source : 'Physical Marketing';
-  const mk = (l,a,date,extra)=>Object.assign({name:l.name, phone:displayPhone(l.phone), added:istDateOf(l.createdAt), team:a?(TEAM_LABELS[a.team]||a.team):'', sp:a?(a.salesperson||''):'', date, older: istDateOf(l.createdAt)<from}, extra||{});
+  const mk = (l,a,date,extra)=>Object.assign({name:l.name, phone:displayPhone(l.phone), added:istDateOf(l.createdAt), team:a?(a.team==='__rec'?'Reception':(TEAM_LABELS[a.team]||a.team)):'', sp:a?(a.salesperson||''):'', date, older: istDateOf(l.createdAt)<from}, extra||{});
   const s1=[],s2=[],s3=[],s4=[]; let s5=0;
   mine.forEach(l=>{
     const added = istDateOf(l.createdAt);
     if(inR(added)){
-      s1.push({name:l.name, phone:displayPhone(l.phone), added, referred:leadHasAssignments(l)});
+      s1.push({name:l.name, phone:displayPhone(l.phone), added, referred:leadHasAssignments(l), rlost:(()=>{const r=l.receptionLog||[]; const e=r[r.length-1]; return !!(e && e.status==='lost');})()});
       const open = receptionHasPendingFollowup(l) || (l.assignments||[]).some(a=>a.status!=='sale' && a.status!=='lost');
       if(open) s5++;
+    }
+    { // Reception-level loss (customer marked lost by Reception, with or without a team referral)
+      const r=l.receptionLog||[]; const e=r[r.length-1];
+      if(e && e.status==='lost' && e.timestamp && inR(istDateOf(e.timestamp))) s3.push(mk(l,{team:'__rec', salesperson:e.author||''},istDateOf(e.timestamp),{reason:e.remarks||''}));
     }
     (l.assignments||[]).forEach(a=>{
       const logs=(a.log||[]).filter(x=>!x.handoff && x.timestamp);
@@ -5241,7 +5245,7 @@ async function downloadMarketingReportPDF(){
     doc.autoTable({startY:y, head:[head], body:rows, margin:{left:M,right:M,top:18}, theme:'striped', styles:{fontSize:8,cellPadding:1.6,textColor:INK,overflow:'linebreak'}, headStyles:{fillColor:TEAL,textColor:255,fontSize:8}, alternateRowStyles:{fillColor:[246,244,238]}, columnStyles:widths});
     y=doc.lastAutoTable.finalY+9;
   };
-  section(1,'Sites Reported by Marketing','Every lead shared by this marketing person with a date added inside the selected period.',R.s1.length,['#','Customer / site','Phone','Date added','Status'],R.s1.map((x,i)=>[i+1,x.name,x.phone,d(x.added),x.referred?'Referred':'Not referred']),{0:{cellWidth:9}});
+  section(1,'Sites Reported by Marketing','Every lead shared by this marketing person with a date added inside the selected period.',R.s1.length,['#','Customer / site','Phone','Date added','Status'],R.s1.map((x,i)=>[i+1,x.name,x.phone,d(x.added),x.rlost?'Lost (Reception)':(x.referred?'Referred':'Not referred')]),{0:{cellWidth:9}});
   section(2,'Visited the Store','Customers marked Visited inside the period, including leads reported in earlier months. Shown with the team and salesperson who dealt with them.',R.s2.length,['#','Customer / site','Phone','Lead added','Team / salesperson','Visited on','Status now'],R.s2.map((x,i)=>[i+1,x.name,x.phone,d(x.added),`${x.team}\n${x.sp}`,d(x.date),STATUS_LABELS[x.status]||x.status]),{0:{cellWidth:9}});
   section(3,'Lost','Sites marked Lost inside the period, whether the lead was reported this month or earlier, with the reason noted.',R.s3.length,['#','Customer / site','Phone','Lead added','Team / salesperson','Lost on','Reason'],R.s3.map((x,i)=>[i+1,x.name,x.phone,d(x.added),`${x.team}\n${x.sp}`,d(x.date),x.reason]),{0:{cellWidth:9}});
   section(4,'Sale Done & Partial Sale',`Sales reported inside the period, including leads reported earlier. ${fullN} sale(s), ${partN} partial sale(s).`,R.s4.length,['#','Customer / site','Phone','Lead added','Team / salesperson','Sale date','Outcome'],R.s4.map((x,i)=>[i+1,x.name,x.phone,d(x.added),`${x.team}\n${x.sp}`,d(x.date),x.outcome]),{0:{cellWidth:9}});

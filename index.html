@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<script>window.__APP_VERSION_MARKER__ = '20261123052204';</script>
+<script>window.__APP_VERSION_MARKER__ = '20261201121320';</script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>SHBV Lead Manager</title>
@@ -4606,6 +4606,7 @@ function viewAllLeads(){
   return `
   ${SESSION.role==='head' ? `<button class="btn btn-ghost btn-sm" id="exportFullBackupBtn" style="margin-bottom:12px;">⬇ Full Data Backup (JSON — every detail)</button>` : ''}
   <button class="btn btn-ghost btn-sm" id="exportFilteredCsvBtn" style="margin-bottom:12px;">⬇ Download Filtered Leads (CSV)</button>
+  ${SESSION.role==='head' ? `<button class="btn btn-ghost btn-sm" id="marketingReportBtn" style="margin-bottom:12px;">📄 Marketing Report (PDF)</button><div class="helper" style="margin:-6px 0 10px;">For the PDF: pick ONE marketing person above and set the "Added between" dates (the report period).</div>` : ''}
   <div class="searchbar"><input type="text" id="searchBox" placeholder="Search by name or phone..."></div>
   <div class="helper">Tap any filter to pick multiple values at once (e.g. two cities, or Lost + Sale Done together).</div>
   <div class="filter-row">
@@ -5153,6 +5154,105 @@ function lastUpdateText(l){
   if(!sorted.length) return '';
   const e = sorted[0];
   return `${String(e.ts).slice(0,10)} · ${e.who}: ${e.text}${e.next?` (next follow-up: ${e.next})`:''}`;
+}
+// ---------- Marketing Performance Report (PDF, Head only) ----------
+function istDateOf(ts){ if(!ts) return ''; const t=new Date(ts).getTime(); if(isNaN(t)) return String(ts).slice(0,10); return new Date(t+19800000).toISOString().slice(0,10); }
+function loadScriptOnce(src){
+  return new Promise((res,rej)=>{
+    if(document.querySelector(`script[data-lib="${src}"]`)){ const s=document.querySelector(`script[data-lib="${src}"]`); if(s.dataset.done) return res(); s.addEventListener('load',()=>res()); s.addEventListener('error',rej); return; }
+    const s=document.createElement('script'); s.src=src; s.dataset.lib=src;
+    s.onload=()=>{s.dataset.done='1';res();}; s.onerror=()=>rej(new Error('load failed')); document.head.appendChild(s);
+  });
+}
+function computeMarketingReport(person, from, to){
+  const inR = d => d && d>=from && d<=to;
+  const mine = LEADS.filter(l=> (l.source==='Physical Marketing' || l.source==='Digital Ad') && sourceDetailName(l)===person);
+  const src = mine.length ? mine[0].source : 'Physical Marketing';
+  const mk = (l,a,date,extra)=>Object.assign({name:l.name, phone:displayPhone(l.phone), added:istDateOf(l.createdAt), team:a?(TEAM_LABELS[a.team]||a.team):'', sp:a?(a.salesperson||''):'', date, older: istDateOf(l.createdAt)<from}, extra||{});
+  const s1=[],s2=[],s3=[],s4=[]; let s5=0;
+  mine.forEach(l=>{
+    const added = istDateOf(l.createdAt);
+    if(inR(added)){
+      s1.push({name:l.name, phone:displayPhone(l.phone), added, referred:leadHasAssignments(l)});
+      const open = receptionHasPendingFollowup(l) || (l.assignments||[]).some(a=>a.status!=='sale' && a.status!=='lost');
+      if(open) s5++;
+    }
+    (l.assignments||[]).forEach(a=>{
+      const logs=(a.log||[]).filter(x=>!x.handoff && x.timestamp);
+      const vis=logs.filter(x=>x.status==='visited' && inR(istDateOf(x.timestamp)));
+      if(vis.length) s2.push(mk(l,a,istDateOf(vis[0].timestamp),{status:a.status}));
+      const lost=logs.filter(x=>x.status==='lost' && inR(istDateOf(x.timestamp)));
+      if(lost.length){ const x=lost[lost.length-1]; s3.push(mk(l,a,istDateOf(x.timestamp),{reason:x.remarks||''})); }
+      const sales=logs.filter(x=>(x.status==='sale'||x.status==='partial_sale') && inR(istDateOf(x.timestamp)));
+      let postDate='';
+      if(a.status==='sale') (a.postSaleLog||[]).forEach(e=>{ if(e.completedAt && inR(istDateOf(e.completedAt))) postDate=istDateOf(e.completedAt); });
+      if(sales.length || postDate){
+        const full = sales.some(x=>x.status==='sale') || !!postDate;
+        const first = sales.length ? sales[0] : null;
+        s4.push(mk(l,a,sales.length?istDateOf(first.timestamp):postDate,{outcome:full?'Sale done':'Partial sale', full}));
+      }
+    });
+  });
+  const byDate=(x,y)=>x.date.localeCompare(y.date);
+  s2.sort(byDate); s3.sort(byDate); s4.sort(byDate); s1.sort((x,y)=>x.added.localeCompare(y.added));
+  return {person, src, from, to, s1, s2, s3, s4, s5};
+}
+async function downloadMarketingReportPDF(){
+  if(SESSION.role!=='head') return;
+  const names = msGetValues('marketing');
+  const from = (document.getElementById('filterDateFrom')||{}).value||'';
+  const to = (document.getElementById('filterDateTo')||{}).value||'';
+  if(names.length!==1){ toast('Pick exactly one marketing person in the "Marketing person / Digital source" filter first.'); return; }
+  if(!from || !to){ toast('Set both dates ("Added between … and …") to choose the report period.'); return; }
+  if(from>to){ toast('"From" date is after "to" date.'); return; }
+  toast('Preparing report…');
+  try{
+    await loadScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js');
+    await loadScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js');
+  }catch(e){ toast('Could not load the PDF library — check internet and try again.'); return; }
+  const R = computeMarketingReport(names[0], from, to);
+  const {jsPDF} = window.jspdf; const doc = new jsPDF({unit:'mm', format:'a4'});
+  const W=210, M=14, TEAL=[31,61,58], BRASS=[169,136,90], INK=[40,50,48], SOFT=[107,122,119];
+  const d = iso => { if(!iso) return '-'; const t=new Date(iso+'T00:00:00'); return t.toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'2-digit'}).replace(/ (\d\d)$/,' $1'); };
+  const period = `${d(from)} to ${d(to)}`;
+  // header
+  doc.setFillColor(...TEAL); doc.rect(0,0,W,40,'F'); doc.setFillColor(...BRASS); doc.rect(0,40,W,1.2,'F');
+  doc.setTextColor(255); doc.setFont('helvetica','bold'); doc.setFontSize(8); doc.text('SHREE HANUMANT BATH VILLA',M,11);
+  doc.setFont('helvetica','normal'); doc.text('Generated '+d(todayStr()),W-M,11,{align:'right'});
+  doc.setFont('helvetica','bold'); doc.setFontSize(22); doc.text('Marketing Performance Report',M,24);
+  doc.setFont('helvetica','normal'); doc.setFontSize(10); doc.setTextColor(215,225,222); doc.text(`${R.person}  |  ${R.src}  |  ${period}`,M,32);
+  // KPI tiles
+  const fullN=R.s4.filter(x=>x.full).length, partN=R.s4.length-fullN;
+  const kpis=[[R.s1.length,'Sites reported\nby marketing',TEAL],[R.s2.length,'Visited store\n(this period)',[200,130,20]],[R.s3.length,'Lost\n(this period)',[176,58,46]],[R.s4.length,'Sale / partial sale\n(this period)',[40,120,80]],[R.s5,'Reported this period,\nstill in follow-up',[60,100,160]]];
+  const tw=(W-2*M-4*3)/5; let y=48;
+  kpis.forEach((k,i)=>{ const x=M+i*(tw+3); doc.setDrawColor(200,208,205); doc.roundedRect(x,y,tw,24,1.5,1.5,'S'); doc.setTextColor(...k[2]); doc.setFont('helvetica','bold'); doc.setFontSize(20); doc.text(String(k[0]),x+tw/2,y+10,{align:'center'}); doc.setFont('helvetica','normal'); doc.setFontSize(7); doc.setTextColor(...SOFT); doc.text(k[1].split('\n'),x+tw/2,y+15.5,{align:'center'}); });
+  y+=31;
+  const older=R.s2.filter(x=>x.older).length;
+  doc.setFontSize(8.5); doc.setTextColor(...INK);
+  doc.text(`${R.s2.length} visit(s) in this period, ${older} of them from leads reported in earlier periods  |  ${R.s3.length} lost  |  ${fullN} sale(s), ${partN} partial sale(s)`,M,y);
+  y+=7;
+  const section=(n,title,sub,count,head,rows,widths)=>{
+    if(y>250){ doc.addPage(); y=20; }
+    doc.setFont('helvetica','bold'); doc.setFontSize(12); doc.setTextColor(...TEAL); doc.text(`${String(n).padStart(2,'0')}  ${title}`,M,y); doc.text(String(count),W-M,y,{align:'right'});
+    doc.setDrawColor(...BRASS); doc.setLineWidth(0.5); doc.line(M,y+1.8,W-M,y+1.8);
+    doc.setFont('helvetica','normal'); doc.setFontSize(8); doc.setTextColor(...SOFT); doc.text(doc.splitTextToSize(sub,W-2*M),M,y+6.5);
+    y+=11;
+    if(!rows.length){ doc.setDrawColor(210,216,214); doc.roundedRect(M,y,W-2*M,10,1,1,'S'); doc.setFontSize(9); doc.text('Nothing in this period.',W/2,y+6.3,{align:'center'}); y+=17; return; }
+    doc.autoTable({startY:y, head:[head], body:rows, margin:{left:M,right:M,top:18}, theme:'striped', styles:{fontSize:8,cellPadding:1.6,textColor:INK,overflow:'linebreak'}, headStyles:{fillColor:TEAL,textColor:255,fontSize:8}, alternateRowStyles:{fillColor:[246,244,238]}, columnStyles:widths});
+    y=doc.lastAutoTable.finalY+9;
+  };
+  section(1,'Sites Reported by Marketing','Every lead shared by this marketing person with a date added inside the selected period.',R.s1.length,['#','Customer / site','Phone','Date added','Status'],R.s1.map((x,i)=>[i+1,x.name,x.phone,d(x.added),x.referred?'Referred':'Not referred']),{0:{cellWidth:9}});
+  section(2,'Visited the Store','Customers marked Visited inside the period, including leads reported in earlier months. Shown with the team and salesperson who dealt with them.',R.s2.length,['#','Customer / site','Phone','Lead added','Team / salesperson','Visited on','Status now'],R.s2.map((x,i)=>[i+1,x.name,x.phone,d(x.added),`${x.team}\n${x.sp}`,d(x.date),STATUS_LABELS[x.status]||x.status]),{0:{cellWidth:9}});
+  section(3,'Lost','Sites marked Lost inside the period, whether the lead was reported this month or earlier, with the reason noted.',R.s3.length,['#','Customer / site','Phone','Lead added','Team / salesperson','Lost on','Reason'],R.s3.map((x,i)=>[i+1,x.name,x.phone,d(x.added),`${x.team}\n${x.sp}`,d(x.date),x.reason]),{0:{cellWidth:9}});
+  section(4,'Sale Done & Partial Sale',`Sales reported inside the period, including leads reported earlier. ${fullN} sale(s), ${partN} partial sale(s).`,R.s4.length,['#','Customer / site','Phone','Lead added','Team / salesperson','Sale date','Outcome'],R.s4.map((x,i)=>[i+1,x.name,x.phone,d(x.added),`${x.team}\n${x.sp}`,d(x.date),x.outcome]),{0:{cellWidth:9}});
+  if(y>250){ doc.addPage(); y=20; }
+  doc.setFont('helvetica','bold'); doc.setFontSize(12); doc.setTextColor(...TEAL); doc.text('05  Still in Follow-up',M,y); doc.text(String(R.s5),W-M,y,{align:'right'});
+  doc.setDrawColor(...BRASS); doc.line(M,y+1.8,W-M,y+1.8);
+  doc.setFont('helvetica','normal'); doc.setFontSize(8); doc.setTextColor(...SOFT); doc.text('Sites reported in this period that are not yet sold or lost and still have an open follow-up (count only).',M,y+6.5);
+  const n=doc.getNumberOfPages();
+  for(let i=1;i<=n;i++){ doc.setPage(i); if(i>1){ doc.setFillColor(...TEAL); doc.rect(0,0,W,9,'F'); doc.setTextColor(255); doc.setFontSize(8); doc.text(`Marketing Performance Report  |  ${R.person}  |  ${period}`,M,6); }
+    doc.setFontSize(7.5); doc.setTextColor(...SOFT); doc.text('SHBV Lead Manager  |  Confidential - internal use',M,290); doc.text(`Page ${i} of ${n}`,W-M,290,{align:'right'}); }
+  doc.save(`SHBV-Marketing-Report-${R.person.replace(/[^A-Za-z0-9]+/g,'-')}-${from}_to_${to}.pdf`);
 }
 function filteredLeadsToCSV(list){
   const rows = [['Name','Number','City','Last Reason / Follow-up']];
@@ -7183,6 +7283,8 @@ function bindDynamicHandlers(){
   if(exportFullBackupBtn) exportFullBackupBtn.addEventListener('click', downloadFullBackup);
   const exportFilteredCsvBtn = document.getElementById('exportFilteredCsvBtn');
   if(exportFilteredCsvBtn) exportFilteredCsvBtn.addEventListener('click', downloadFilteredLeadsCSV);
+  const marketingReportBtn = document.getElementById('marketingReportBtn');
+  if(marketingReportBtn) marketingReportBtn.addEventListener('click', downloadMarketingReportPDF);
 
   const followupTodayDeptFilter = document.getElementById('followupTodayDeptFilter');
   const followupTodayPersonWrap = document.getElementById('followupTodayPersonWrap');

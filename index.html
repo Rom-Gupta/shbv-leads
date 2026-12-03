@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<script>window.__APP_VERSION_MARKER__ = '20261202124657';</script>
+<script>window.__APP_VERSION_MARKER__ = '20261203064626';</script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>SHBV Lead Manager</title>
@@ -413,6 +413,10 @@ let db = null, auth = null, storage = null;
 if(USE_FIREBASE){
   firebase.initializeApp(firebaseConfig);
   db = firebase.firestore();
+  // Offline cache: reloads/reconnects read only what changed instead of
+  // re-downloading every lead (keeps Firestore read usage low). Harmless if the
+  // browser doesn't support it (private mode, multiple tabs, etc).
+  try{ if(typeof db.enablePersistence==='function') db.enablePersistence({synchronizeTabs:true}).catch(()=>{}); }catch(e){}
   auth = firebase.auth();
   storage = firebase.storage();
 }
@@ -527,7 +531,12 @@ async function loadLeads(){
   try{
     let raw;
     if(USE_FIREBASE){
-      const v2snap = await leadsV2Query().get();
+      // Read from the local cache first (free); the live listener started right
+      // after login then pulls only what changed. Falls back to the server on a
+      // device with no cache yet.
+      let v2snap = null;
+      try{ v2snap = await leadsV2Query().get({source:'cache'}); }catch(e){ v2snap = null; }
+      if(!v2snap || v2snap.empty) v2snap = await leadsV2Query().get();
       if(!v2snap.empty){
         USING_LEADS_V2 = true;
         raw = v2snap.docs.map(d=>d.data());

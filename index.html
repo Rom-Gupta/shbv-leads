@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<script>window.__APP_VERSION_MARKER__ = '20261203064626';</script>
+<script>window.__APP_VERSION_MARKER__ = '20261203064650';</script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>SHBV Lead Manager</title>
@@ -521,6 +521,8 @@ async function saveConnections(list){
 // stops being written to, which makes it an automatic, zero-effort backup.
 // ============================================================================
 const LEADS_V2_PREFIX = 'lead_v2_';
+let LEADS_FROM_CACHE = false; // true when the boot load came from the local cache (may be slightly stale)
+let CROSS_SELL_PENDING = false;
 let USING_LEADS_V2 = false; // set once we know which format is actually in use
 function leadsV2Query(){
   return db.collection('shbv_kv')
@@ -536,7 +538,7 @@ async function loadLeads(){
       // device with no cache yet.
       let v2snap = null;
       try{ v2snap = await leadsV2Query().get({source:'cache'}); }catch(e){ v2snap = null; }
-      if(!v2snap || v2snap.empty) v2snap = await leadsV2Query().get();
+      if(!v2snap || v2snap.empty){ v2snap = await leadsV2Query().get(); LEADS_FROM_CACHE = false; } else { LEADS_FROM_CACHE = true; }
       if(!v2snap.empty){
         USING_LEADS_V2 = true;
         raw = v2snap.docs.map(d=>d.data());
@@ -794,6 +796,10 @@ function subscribeToLiveUpdates(){
         return (existing && JSON.stringify(existing)===JSON.stringify(fresh)) ? existing : fresh;
       });
       updateLeadsSyncedSnapshot();
+      if(CROSS_SELL_PENDING && !snapshot.metadata.fromCache){
+        CROSS_SELL_PENDING = false;
+        try{ if(generateDueCrossSellCalls(false)>0) saveLeads(LEADS); }catch(e){}
+      }
       if(previousIds) notifyNewReferrals(previousIds);
       else KNOWN_MY_ASSIGNMENT_IDS = myRelevantAssignmentIds();
       if(SESSION && !isUserMidEdit()) renderApp();
@@ -7988,8 +7994,13 @@ function bindModalHandlers(lead){
     // Ongoing cross-sell check — catches any newly-due call as time passes.
     // Never clamps to tomorrow (that's only for the one-time historical
     // backfill) since this runs live, close to real-time.
-    const newlyDue = generateDueCrossSellCalls(false);
-    if(newlyDue>0){ await saveLeads(LEADS); }
+    // If the leads came from the local cache they may be slightly stale, so don't
+    // write anything derived from them yet - wait for the first live snapshot.
+    if(LEADS_FROM_CACHE){ CROSS_SELL_PENDING = true; }
+    else {
+      const newlyDue = generateDueCrossSellCalls(false);
+      if(newlyDue>0){ await saveLeads(LEADS); }
+    }
     subscribeToLiveUpdates();
     document.getElementById('connectingScreen').classList.add('hidden');
     document.getElementById('loginScreen').classList.remove('hidden');

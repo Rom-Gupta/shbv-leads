@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<script>window.__APP_VERSION_MARKER__ = '20261203064650';</script>
+<script>window.__APP_VERSION_MARKER__ = '20261203073443';</script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>SHBV Lead Manager</title>
@@ -312,6 +312,7 @@
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/firebase/12.15.0/firebase-app-compat.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/firebase/12.15.0/firebase-auth-compat.min.js"></script>
+<script src="https://www.gstatic.com/firebasejs/12.15.0/firebase-app-check-compat.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/firebase/12.15.0/firebase-firestore-compat.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/firebase/12.15.0/firebase-storage-compat.min.js"></script>
 <script src="https://www.gstatic.com/firebasejs/12.15.0/firebase-messaging-compat.js"></script>
@@ -412,6 +413,14 @@ document.addEventListener('visibilitychange', ()=>{
 let db = null, auth = null, storage = null;
 if(USE_FIREBASE){
   firebase.initializeApp(firebaseConfig);
+  // App Check (reCAPTCHA Enterprise): proves requests come from the real site, so
+  // outside scripts/bots can be rejected once enforcement is switched on in the
+  // Firebase console. Fails soft - if it can't start, the app still works.
+  try{
+    if(firebase.appCheck && firebase.appCheck.ReCaptchaEnterpriseProvider){
+      firebase.appCheck().activate(new firebase.appCheck.ReCaptchaEnterpriseProvider('6LcsFz4uAAAAAPskoB17YGliK_wFtN4kbnWSNI0l'), true);
+    }
+  }catch(e){ console.warn('App Check not started', e); }
   db = firebase.firestore();
   // Offline cache: reloads/reconnects read only what changed instead of
   // re-downloading every lead (keeps Firestore read usage low). Harmless if the

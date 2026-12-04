@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<script>window.__APP_VERSION_MARKER__ = '20261203073443';</script>
+<script>window.__APP_VERSION_MARKER__ = '20261204051445';</script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>SHBV Lead Manager</title>
@@ -571,6 +571,38 @@ async function loadLeads(){
 // leads THIS client actually added, edited, or deleted.
 let LEADS_SYNCED_SNAPSHOT = [];
 function updateLeadsSyncedSnapshot(){ LEADS_SYNCED_SNAPSHOT = JSON.parse(JSON.stringify(LEADS)); }
+// "Assigned to" tags: one entry per assignment (team|salesperson) plus route|name for a lead
+// waiting with a Sales Assistant. Lets a salesperson's app ask Firestore for ONLY their own
+// leads instead of downloading all of them (saves reads). Derived data - always recomputed.
+function computeAssignedTags(l){
+  const t = new Set();
+  (l.assignments||[]).forEach(a=>{ if(a && a.team && a.salesperson) t.add(a.team+'|'+a.salesperson); });
+  if(l.pendingAssistantRouting) t.add('route|'+l.pendingAssistantRouting);
+  return Array.from(t).sort();
+}
+async function runAssignedTagMigration(){
+  if(!SESSION || SESSION.role!=='head' || !USE_FIREBASE || !USING_LEADS_V2) return;
+  const n = LEADS.length;
+  if(!window.confirm(`One-time step: add a small "assigned to" tag to all ${n} leads so salespeople can load only their own leads (saves reads).\n\nNothing else about any lead changes. Did you already export the CSV backup?\n\nPress OK to start.`)) return;
+  toast('Tagging leads… please keep this page open.');
+  let done = 0;
+  try{
+    for(let i=0;i<LEADS.length;i+=400){
+      const batch = db.batch();
+      LEADS.slice(i,i+400).forEach(l=>{
+        batch.update(db.collection('shbv_kv').doc(LEADS_V2_PREFIX + l.id), {assignedTo: computeAssignedTags(l)});
+      });
+      await batch.commit();
+      done += Math.min(400, LEADS.length - i);
+    }
+    await db.collection('shbv_kv').doc('migration-assigned-tags').set({done:true, count:done, at:new Date().toISOString(), by:SESSION.name});
+    toast(`Done - ${done} leads tagged.`);
+  }catch(e){
+    console.error(e);
+    toast(`Stopped after ${done} leads - error: ${e.message||e}. It is safe to run again.`);
+  }
+}
+function leadJsonWithoutTag(l){ const c = Object.assign({}, l); delete c.assignedTo; return JSON.stringify(c); }
 async function saveLeads(leads){
   if(isAdViewer()){ toast('View-only login — changes are not saved.'); return false; }
   const baseline = LEADS_SYNCED_SNAPSHOT;
@@ -586,7 +618,8 @@ async function saveLeads(leads){
       let writeCount = 0;
       leads.forEach(l=>{
         const was = baselineById.get(l.id);
-        if(!was || JSON.stringify(was)!==JSON.stringify(l)){
+        if(!was || leadJsonWithoutTag(was)!==leadJsonWithoutTag(l)){
+          l.assignedTo = computeAssignedTags(l);
           batch.set(db.collection('shbv_kv').doc(LEADS_V2_PREFIX + l.id), l);
           writeCount++;
         }
@@ -5892,6 +5925,7 @@ function viewReports(){
 
   return `
   <button class="btn btn-ghost btn-sm" id="exportCsvBtn" style="margin-bottom:12px;">⬇ Export All Leads (CSV backup)</button>
+  ${SESSION.role==='head' ? `<button class="btn btn-ghost btn-sm" id="tagLeadsBtn" style="margin-bottom:12px;">🏷 Tag leads for faster loading (one-time)</button>` : ''}
   <div class="section-title">Today's Visits (${fmtDate(today)})</div>
   <div class="stat-grid" style="margin-bottom:14px;" id="dailyStatGrid">
     ${statBox(walkinsAddedTodayCount(), 'Walk-ins Today', 'walkins', DAILY_STAT_FILTER)}
@@ -7339,6 +7373,8 @@ function bindDynamicHandlers(){
   // reality from the start, not just after the next interaction.
   refreshResults();
 
+  const tagLeadsBtn = document.getElementById('tagLeadsBtn');
+  if(tagLeadsBtn) tagLeadsBtn.addEventListener('click', runAssignedTagMigration);
   const exportBtn = document.getElementById('exportCsvBtn');
   if(exportBtn) exportBtn.addEventListener('click', downloadCSV);
   const exportFullBackupBtn = document.getElementById('exportFullBackupBtn');

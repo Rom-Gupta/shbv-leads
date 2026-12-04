@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<script>window.__APP_VERSION_MARKER__ = '20261204052331';</script>
+<script>window.__APP_VERSION_MARKER__ = '20261204052606';</script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>SHBV Lead Manager</title>
@@ -622,7 +622,27 @@ async function runAssignedTagMigration(){
     toast(`Stopped after ${done} leads - error: ${e.message||e}. It is safe to run again.`);
   }
 }
-function leadJsonWithoutTag(l){ const c = Object.assign({}, l); delete c.assignedTo; return JSON.stringify(c); }
+async function runFastSyncMigration(){
+  if(!SESSION || SESSION.role!=='head' || !USE_FIREBASE || !USING_LEADS_V2) return;
+  const n = LEADS.length;
+  if(!window.confirm(`One-time step: stamp all ${n} leads with a "last changed" time so devices can download only what changed (big saving on reads).\n\nNothing else about any lead changes. Everyone's open app will re-download once.\n\nPress OK to start.`)) return;
+  toast('Stamping leads… please keep this page open.');
+  let done = 0; const now = new Date().toISOString();
+  try{
+    for(let i=0;i<LEADS.length;i+=400){
+      const batch = db.batch();
+      LEADS.slice(i,i+400).forEach(l=>{ batch.update(db.collection('shbv_kv').doc(LEADS_V2_PREFIX + l.id), {updatedAt: now}); });
+      await batch.commit();
+      done += Math.min(400, LEADS.length - i);
+    }
+    await db.collection('shbv_kv').doc('migration-updated-at').set({done:true, count:done, at:now, by:SESSION.name});
+    toast(`Done - ${done} leads stamped. Fast sync is on.`);
+  }catch(e){
+    console.error(e);
+    toast(`Stopped after ${done} leads - error: ${e.message||e}. It is safe to run again.`);
+  }
+}
+function leadJsonWithoutTag(l){ const c = Object.assign({}, l); delete c.assignedTo; delete c.updatedAt; return JSON.stringify(c); }
 async function saveLeads(leads){
   if(isAdViewer()){ toast('View-only login — changes are not saved.'); return false; }
   const baseline = LEADS_SYNCED_SNAPSHOT;
@@ -640,6 +660,7 @@ async function saveLeads(leads){
         const was = baselineById.get(l.id);
         if(!was || leadJsonWithoutTag(was)!==leadJsonWithoutTag(l)){
           l.assignedTo = computeAssignedTags(l);
+          l.updatedAt = new Date().toISOString();
           batch.set(db.collection('shbv_kv').doc(LEADS_V2_PREFIX + l.id), l);
           writeCount++;
         }
@@ -647,6 +668,8 @@ async function saveLeads(leads){
       baseline.forEach(l=>{
         if(!currentIds.has(l.id)){
           batch.delete(db.collection('shbv_kv').doc(LEADS_V2_PREFIX + l.id));
+          // Tombstone so devices using fast sync (which only ask for CHANGES) also learn about deletions.
+          batch.set(db.collection('shbv_kv').doc('lead_deleted_' + l.id), {id:l.id, deletedAt:new Date().toISOString()});
           writeCount++;
         }
       });
@@ -842,6 +865,9 @@ let LEADS_UNSUB = null;
 async function startLeadsSession(){
   if(LEADS_UNSUB){ LEADS_UNSUB(); LEADS_UNSUB = null; }
   await computeLeadsScope();
+  if(SESSION && (SESSION.role==='head' || SESSION.role==='reception') && !SCOPED_TAGS){
+    try{ if(await tryFastSyncStart()) return; }catch(e){ console.warn('fast sync unavailable, loading everything', e); if(LEADS_UNSUB){ LEADS_UNSUB(); LEADS_UNSUB = null; } }
+  }
   LEADS = await loadLeads();
   if(SCOPED_TAGS) USING_LEADS_V2 = true;
   updateLeadsSyncedSnapshot();
@@ -854,6 +880,69 @@ async function startLeadsSession(){
     }
   }
   subscribeToLiveLeads();
+}
+// ---- Fast sync (Head/Reception): start from the device's saved copy, then fetch only leads changed since ----
+let FAST_SYNC_ENABLED = false;
+const FAST_FLAG_KEY = 'shbv_fastsync_v1';
+function readFastFlag(){ try{ return JSON.parse(localStorage.getItem(FAST_FLAG_KEY)||'null'); }catch(e){ return null; } }
+function writeFastFlag(count){ try{ localStorage.setItem(FAST_FLAG_KEY, JSON.stringify({fullAt:new Date().toISOString(), count})); }catch(e){} }
+async function tryFastSyncStart(){
+  FAST_SYNC_ENABLED = false;
+  if(!USE_FIREBASE) return false;
+  try{
+    const m = await db.collection('shbv_kv').doc('migration-updated-at').get();
+    if(!m.exists || !m.data().done) return false;
+  }catch(e){ return false; }
+  FAST_SYNC_ENABLED = true;
+  const flag = readFastFlag();
+  if(!flag || !(Date.now() - new Date(flag.fullAt).getTime() < 24*3600*1000)) return false; // needs a full sync (first time, or older than a day)
+  let snap;
+  try{ snap = await leadsV2Query().get({source:'cache'}); }catch(e){ return false; }
+  if(!snap || snap.size < (flag.count||0)*0.9) return false;  // saved copy looks incomplete
+  const leads = snap.docs.map(d=>normalizeLead(d.data()));
+  let max = '';
+  for(const l of leads){ if(!l.updatedAt) return false; if(l.updatedAt>max) max = l.updatedAt; }
+  if(!max) return false;
+  const since = new Date(new Date(max).getTime() - 10*60*1000).toISOString();
+  LEADS = leads; USING_LEADS_V2 = true; LEADS_FROM_CACHE = true; CROSS_SELL_PENDING = true;
+  updateLeadsSyncedSnapshot();
+  subscribeDeltaLeads(since);
+  return true;
+}
+function subscribeDeltaLeads(since){
+  let first = true;
+  const applyChanges = (upserts, removedIds, fromCache)=>{
+    const byId = new Map(LEADS.map(l=>[l.id, l]));
+    upserts.forEach(raw=>{
+      const fresh = normalizeLead(raw);
+      const existing = byId.get(fresh.id);
+      byId.set(fresh.id, (existing && JSON.stringify(existing)===JSON.stringify(fresh)) ? existing : fresh);
+    });
+    removedIds.forEach(id=>byId.delete(id));
+    LEADS = Array.from(byId.values());
+    updateLeadsSyncedSnapshot();
+    if(CROSS_SELL_PENDING && !fromCache){
+      CROSS_SELL_PENDING = false;
+      try{ if(generateDueCrossSellCalls(false)>0) saveLeads(LEADS); }catch(e){}
+    }
+    if(SESSION && !isUserMidEdit()) renderApp(); else if(SESSION) PENDING_LIVE_RENDER = true;
+  };
+  const u1 = db.collection('shbv_kv').where('updatedAt','>',since).onSnapshot(snap=>{
+    const ups=[], rem=[];
+    snap.docChanges().forEach(ch=>{
+      if(!ch.doc.id.startsWith(LEADS_V2_PREFIX)) return;
+      if(ch.type==='removed') rem.push(ch.doc.data().id || ch.doc.id.slice(LEADS_V2_PREFIX.length)); else ups.push(ch.doc.data());
+    });
+    // a "removed" here can also mean the doc moved out of the window; only trust real deletions via tombstones
+    applyChanges(ups, [], snap.metadata.fromCache);
+    first = false;
+  });
+  const u2 = db.collection('shbv_kv').where('deletedAt','>',since).onSnapshot(snap=>{
+    const rem=[];
+    snap.docChanges().forEach(ch=>{ if(ch.type!=='removed' && ch.doc.data().id) rem.push(ch.doc.data().id); });
+    if(rem.length) applyChanges([], rem, snap.metadata.fromCache);
+  });
+  LEADS_UNSUB = ()=>{ u1(); u2(); };
 }
 let RESCOPING = false;
 async function maybeRescopeLeads(){
@@ -885,6 +974,7 @@ function subscribeToLiveLeads(){
         return (existing && JSON.stringify(existing)===JSON.stringify(fresh)) ? existing : fresh;
       });
       updateLeadsSyncedSnapshot();
+      if(FAST_SYNC_ENABLED && !SCOPED_TAGS && !snapshot.metadata.fromCache) writeFastFlag(LEADS.length);
       if(CROSS_SELL_PENDING && !snapshot.metadata.fromCache){
         CROSS_SELL_PENDING = false;
         try{ if(generateDueCrossSellCalls(false)>0) saveLeads(LEADS); }catch(e){}
@@ -5979,7 +6069,7 @@ function viewReports(){
 
   return `
   <button class="btn btn-ghost btn-sm" id="exportCsvBtn" style="margin-bottom:12px;">⬇ Export All Leads (CSV backup)</button>
-  ${SESSION.role==='head' ? `<button class="btn btn-ghost btn-sm" id="tagLeadsBtn" style="margin-bottom:12px;">🏷 Tag leads for faster loading (one-time)</button>` : ''}
+  ${SESSION.role==='head' ? `<button class="btn btn-ghost btn-sm" id="tagLeadsBtn" style="margin-bottom:12px;">🏷 Tag leads for faster loading (one-time)</button> <button class="btn btn-ghost btn-sm" id="fastSyncBtn" style="margin-bottom:12px;">⚡ Enable fast sync (one-time)</button>` : ''}
   <div class="section-title">Today's Visits (${fmtDate(today)})</div>
   <div class="stat-grid" style="margin-bottom:14px;" id="dailyStatGrid">
     ${statBox(walkinsAddedTodayCount(), 'Walk-ins Today', 'walkins', DAILY_STAT_FILTER)}
@@ -7429,6 +7519,8 @@ function bindDynamicHandlers(){
 
   const tagLeadsBtn = document.getElementById('tagLeadsBtn');
   if(tagLeadsBtn) tagLeadsBtn.addEventListener('click', runAssignedTagMigration);
+  const fastSyncBtn = document.getElementById('fastSyncBtn');
+  if(fastSyncBtn) fastSyncBtn.addEventListener('click', runFastSyncMigration);
   const exportBtn = document.getElementById('exportCsvBtn');
   if(exportBtn) exportBtn.addEventListener('click', downloadCSV);
   const exportFullBackupBtn = document.getElementById('exportFullBackupBtn');

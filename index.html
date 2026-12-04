@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<script>window.__APP_VERSION_MARKER__ = '20261204051445';</script>
+<script>window.__APP_VERSION_MARKER__ = '20261204052331';</script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>SHBV Lead Manager</title>
@@ -533,7 +533,27 @@ const LEADS_V2_PREFIX = 'lead_v2_';
 let LEADS_FROM_CACHE = false; // true when the boot load came from the local cache (may be slightly stale)
 let CROSS_SELL_PENDING = false;
 let USING_LEADS_V2 = false; // set once we know which format is actually in use
+// Salespeople only download the leads tagged with their own team|name (see computeAssignedTags).
+// null = load everything (Head, Reception, Ad Manager, or before the one-time tagging step ran).
+let SCOPED_TAGS = null;
+async function computeLeadsScope(){
+  const prev = SCOPED_TAGS ? SCOPED_TAGS.join('~') : '';
+  SCOPED_TAGS = null;
+  if(!USE_FIREBASE || !SESSION) return prev!=='';
+  const r = SESSION.role;
+  if(r==='head' || r==='reception' || r==='adviewer') return prev!=='';
+  try{
+    const m = await db.collection('shbv_kv').doc('migration-assigned-tags').get();
+    if(!m.exists || !m.data().done) return prev!=='';
+  }catch(e){ return prev!==''; }
+  const tags = new Set([r+'|'+SESSION.name, 'route|'+SESSION.name]);
+  if(SESSION.isAssistant) myHelpingList().forEach(h=>tags.add(h.team+'|'+h.salesperson));
+  if(tags.size>30) return prev!=='';
+  SCOPED_TAGS = Array.from(tags).sort();
+  return SCOPED_TAGS.join('~')!==prev;
+}
 function leadsV2Query(){
+  if(SCOPED_TAGS) return db.collection('shbv_kv').where('assignedTo','array-contains-any',SCOPED_TAGS);
   return db.collection('shbv_kv')
     .where(firebase.firestore.FieldPath.documentId(), '>=', LEADS_V2_PREFIX)
     .where(firebase.firestore.FieldPath.documentId(), '<', LEADS_V2_PREFIX + '\uf8ff');
@@ -548,7 +568,7 @@ async function loadLeads(){
       let v2snap = null;
       try{ v2snap = await leadsV2Query().get({source:'cache'}); }catch(e){ v2snap = null; }
       if(!v2snap || v2snap.empty){ v2snap = await leadsV2Query().get(); LEADS_FROM_CACHE = false; } else { LEADS_FROM_CACHE = true; }
-      if(!v2snap.empty){
+      if(!v2snap.empty || SCOPED_TAGS){
         USING_LEADS_V2 = true;
         raw = v2snap.docs.map(d=>d.data());
       } else {
@@ -818,8 +838,35 @@ document.addEventListener('focusout', ()=>{
   }, 200);
 });
 let LEADS_UNSUB = null;
+// Leads are loaded AFTER login (so an idle page costs no reads, and salespeople fetch only their own).
+async function startLeadsSession(){
+  if(LEADS_UNSUB){ LEADS_UNSUB(); LEADS_UNSUB = null; }
+  await computeLeadsScope();
+  LEADS = await loadLeads();
+  if(SCOPED_TAGS) USING_LEADS_V2 = true;
+  updateLeadsSyncedSnapshot();
+  if(SESSION && (SESSION.role==='head' || SESSION.role==='reception')){
+    // Ongoing cross-sell check. Skipped on cache-loaded (maybe stale) data until the first live snapshot.
+    if(LEADS_FROM_CACHE){ CROSS_SELL_PENDING = true; }
+    else {
+      const newlyDue = generateDueCrossSellCalls(false);
+      if(newlyDue>0){ await saveLeads(LEADS); }
+    }
+  }
+  subscribeToLiveLeads();
+}
+let RESCOPING = false;
+async function maybeRescopeLeads(){
+  if(RESCOPING || !SESSION) return;
+  RESCOPING = true;
+  try{
+    const before = SCOPED_TAGS ? SCOPED_TAGS.join('~') : '';
+    const changed = await computeLeadsScope();
+    if(changed || (SCOPED_TAGS ? SCOPED_TAGS.join('~') : '')!==before){ await startLeadsSession(); KNOWN_MY_ASSIGNMENT_IDS = myRelevantAssignmentIds(); renderApp(); }
+  }finally{ RESCOPING = false; }
+}
 let STAFF_LISTENER_ACTIVE = false;
-function subscribeToLiveUpdates(){
+function subscribeToLiveLeads(){
   if(!USE_FIREBASE) return;
   if(LEADS_UNSUB) LEADS_UNSUB();
   if(USING_LEADS_V2){
@@ -863,12 +910,16 @@ function subscribeToLiveUpdates(){
       else if(SESSION) PENDING_LIVE_RENDER = true;
     });
   }
+}
+function subscribeToStaffUpdates(){
+  if(!USE_FIREBASE) return;
   if(!STAFF_LISTENER_ACTIVE){
     STAFF_LISTENER_ACTIVE = true;
     db.collection('shbv_kv').doc('staff-data').onSnapshot(doc=>{
       STAFF = normalizeStaffObj(doc.exists ? JSON.parse(doc.data().value) : null);
       updateStaffSyncedSnapshot();
       if(isUserMidEdit()){ if(SESSION) PENDING_LIVE_RENDER = true; return; }
+      if(SESSION && SESSION.isAssistant) maybeRescopeLeads();
       if(SESSION) renderApp();
       else if(pendingRole) renderNameCardBody();
     });
@@ -1408,6 +1459,7 @@ async function loginAs(role, name){
   if(role==='reception' && (staffListForRole('reception').find(p=>p.name===name)||{}).isAdManager) role = 'adviewer';
   const isAssistantAcct = role!=='head' && role!=='reception' && (staffListForRole(role).find(p=>p.name===name)||{}).isAssistant;
   SESSION = {role, name, isAssistant: !!isAssistantAcct};
+  try{ await startLeadsSession(); }catch(e){ console.error('leads load failed', e); }
   // Not awaited — it involves a permission prompt and shouldn't hold up login.
   // No-ops entirely until VAPID_PUBLIC_KEY above is filled in.
   enablePushNotifications();
@@ -1491,6 +1543,8 @@ document.getElementById('enterBtn').addEventListener('click', async ()=>{
 function performLogout(reason){
   SESSION = null;
   KNOWN_MY_ASSIGNMENT_IDS = null;
+  if(LEADS_UNSUB){ LEADS_UNSUB(); LEADS_UNSUB = null; }
+  LEADS = []; SCOPED_TAGS = null; updateLeadsSyncedSnapshot();
   if(CONNECTIONS_UNSUB){ CONNECTIONS_UNSUB(); CONNECTIONS_UNSUB = null; }
   document.getElementById('mainApp').classList.add('hidden');
   document.getElementById('loginScreen').classList.remove('hidden');
@@ -8033,20 +8087,10 @@ function bindModalHandlers(lead){
 (async function init(){
   try{
     await ensureAuth();
-    [LEADS, STAFF] = await Promise.all([loadLeads(), loadStaff()]);
-    updateLeadsSyncedSnapshot();
+    STAFF = await loadStaff();
     updateStaffSyncedSnapshot();
-    // Ongoing cross-sell check — catches any newly-due call as time passes.
-    // Never clamps to tomorrow (that's only for the one-time historical
-    // backfill) since this runs live, close to real-time.
-    // If the leads came from the local cache they may be slightly stale, so don't
-    // write anything derived from them yet - wait for the first live snapshot.
-    if(LEADS_FROM_CACHE){ CROSS_SELL_PENDING = true; }
-    else {
-      const newlyDue = generateDueCrossSellCalls(false);
-      if(newlyDue>0){ await saveLeads(LEADS); }
-    }
-    subscribeToLiveUpdates();
+    // Leads load after login (startLeadsSession); only staff is needed to show the login screen.
+    subscribeToStaffUpdates();
     document.getElementById('connectingScreen').classList.add('hidden');
     document.getElementById('loginScreen').classList.remove('hidden');
   }catch(e){

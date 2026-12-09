@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<script>window.__APP_VERSION_MARKER__ = '20261204052606';</script>
+<script>window.__APP_VERSION_MARKER__ = '20261209120726';</script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>SHBV Lead Manager</title>
@@ -906,10 +906,11 @@ async function tryFastSyncStart(){
   const since = new Date(new Date(max).getTime() - 10*60*1000).toISOString();
   LEADS = leads; USING_LEADS_V2 = true; LEADS_FROM_CACHE = true; CROSS_SELL_PENDING = true;
   updateLeadsSyncedSnapshot();
-  subscribeDeltaLeads(since);
+  subscribeDeltaLeads(since, new Date(new Date(flag.fullAt).getTime() - 10*60*1000).toISOString());
   return true;
 }
-function subscribeDeltaLeads(since){
+function subscribeDeltaLeads(since, tombSince){
+  tombSince = tombSince || since;
   let first = true;
   const applyChanges = (upserts, removedIds, fromCache)=>{
     const byId = new Map(LEADS.map(l=>[l.id, l]));
@@ -937,7 +938,7 @@ function subscribeDeltaLeads(since){
     applyChanges(ups, [], snap.metadata.fromCache);
     first = false;
   });
-  const u2 = db.collection('shbv_kv').where('deletedAt','>',since).onSnapshot(snap=>{
+  const u2 = db.collection('shbv_kv').where('deletedAt','>',tombSince).onSnapshot(snap=>{
     const rem=[];
     snap.docChanges().forEach(ch=>{ if(ch.type!=='removed' && ch.doc.data().id) rem.push(ch.doc.data().id); });
     if(rem.length) applyChanges([], rem, snap.metadata.fromCache);

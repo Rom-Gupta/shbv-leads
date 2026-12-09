@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<script>window.__APP_VERSION_MARKER__ = '20261209120726';</script>
+<script>window.__APP_VERSION_MARKER__ = '20261209121152';</script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>SHBV Lead Manager</title>
@@ -654,6 +654,17 @@ async function saveLeads(leads){
       // completely independent documents and can never collide.
       const baselineById = new Map(baseline.map(l=>[l.id, l]));
       const currentIds = new Set(leads.map(l=>l.id));
+      // Safety: never write back a lead that was deleted (a device with an out-of-date copy could otherwise resurrect it).
+      const changedExisting = leads.filter(l=>{ const w = baselineById.get(l.id); return w && leadJsonWithoutTag(w)!==leadJsonWithoutTag(l); });
+      const deadIds = new Set();
+      await Promise.all(changedExisting.map(async l=>{
+        try{ const t = await db.collection('shbv_kv').doc('lead_deleted_' + l.id).get({source:'server'}); if(t.exists) deadIds.add(l.id); }catch(e){}
+      }));
+      if(deadIds.size){
+        leads = leads.filter(l=>!deadIds.has(l.id));
+        LEADS = leads;
+        toast(deadIds.size===1 ? 'That lead was deleted by someone else - not saved.' : deadIds.size+' leads were deleted by someone else - not saved.');
+      }
       const batch = db.batch();
       let writeCount = 0;
       leads.forEach(l=>{

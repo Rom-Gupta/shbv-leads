@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<script>window.__APP_VERSION_MARKER__ = '20261213075402';</script>
+<script>window.__APP_VERSION_MARKER__ = '20261213080309';</script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>SHBV Lead Manager</title>
@@ -5515,17 +5515,13 @@ async function downloadMarketingReportPDF(){
 // Each customer who was NOT a walk-in (marketing / digital ad / reference), whose lead was added on or before the day they
 // came in, counts ONCE for a store visit (the first visit ever) and ONCE for a sale (the first Sale / Partial Sale ever).
 // A visit in October and a sale in November count as one visit in October and one sale in November - never again.
-function computeReceptionReport(from, to, who){
+function computeReceptionReport(from, to){
   const inR = dt => dt && dt>=from && dt<=to;
-  const recNames = new Set(((STAFF&&STAFF.reception)||[]).map(p=>p.name));
   const ms = x => new Date(x.timestamp).getTime();
   const s1=[], s2=[], s3=[];
   LEADS.forEach(l=>{
     if(l.source==='Walk-in') return;
     const added = istDateOf(l.createdAt);
-    const calledBy = Array.from(new Set((l.receptionLog||[]).map(e=>e.author).filter(a=>a && recNames.has(a))));
-    const addedBy = l.createdBy||'';
-    if(who && addedBy!==who && !calledBy.includes(who)) return;
     let first=null, sale=null;
     (l.assignments||[]).forEach(a=>{
       (a.log||[]).filter(x=>!x.handoff && x.timestamp).forEach(x=>{
@@ -5534,7 +5530,7 @@ function computeReceptionReport(from, to, who){
       });
     });
     const detail = l.source==='Reference' ? (l.referenceName||'') : sourceDetailName(l);
-    const base = (a)=>({name:l.name, phone:displayPhone(l.phone), src:l.source+(detail?' - '+detail:''), added, addedBy, calledBy:calledBy.join(', '),
+    const base = (a)=>({name:l.name, phone:displayPhone(l.phone), src:l.source+(detail?' - '+detail:''), added,
       team:a?(TEAM_LABELS[a.team]||a.team):'', sp:a?(a.salesperson||''):'', firstVisit: first?istDateOf(first.x.timestamp):''});
     if(first){ const vd=istDateOf(first.x.timestamp); if(added<=vd && inR(vd)) s1.push(Object.assign(base(first.a),{date:vd, status:first.a.status})); }
     if(sale){ const sd=istDateOf(sale.x.timestamp); if(added<=sd && inR(sd)) s2.push(Object.assign(base(sale.a),{date:sd, outcome:sale.x.status==='sale'?'Sale done':'Partial sale'})); }
@@ -5545,16 +5541,14 @@ function computeReceptionReport(from, to, who){
   });
   const byDate=(x,y)=>x.date.localeCompare(y.date);
   s1.sort(byDate); s2.sort(byDate); s3.sort(byDate);
-  return {from,to,who,s1,s2,s3};
+  return {from,to,s1,s2,s3};
 }
 function viewReceptionReportTab(){
-  const names = ((STAFF&&STAFF.reception)||[]).filter(p=>!p.isAdManager).map(p=>p.name).sort();
   const t = new Date(Date.now()+19800000).toISOString().slice(0,10);
   return `
   <div class="section-title" style="margin-top:0;">📄 Reception Report</div>
   <div class="helper">For Reception commission. Customers who came from Marketing, Digital Ad or Reference (not walk-ins), with the lead added on or before the visit. Each customer counts once for the visit and once for the sale, ever. Includes a Lost-after-visit list.</div>
   <div class="filter-row" style="align-items:center;">
-    <select id="recRepPerson" style="width:auto;min-width:200px;"><option value="">All receptionists</option>${names.map(n=>`<option value="${esc(n)}">${esc(n)}</option>`).join('')}</select>
     <label style="margin:0;font-size:12.5px;color:var(--ink-soft);font-weight:600;">From:</label>
     <input type="date" id="recRepFrom" value="${t.slice(0,8)}01" style="width:auto;">
     <label style="margin:0;font-size:12.5px;color:var(--ink-soft);font-weight:600;">To:</label>
@@ -5564,7 +5558,6 @@ function viewReceptionReportTab(){
 }
 async function downloadReceptionReportPDF(){
   if(SESSION.role!=='head') return;
-  const who = (document.getElementById('recRepPerson')||{}).value||'';
   const from = (document.getElementById('recRepFrom')||{}).value||'';
   const to = (document.getElementById('recRepTo')||{}).value||'';
   if(!from || !to){ toast('Set both the From and To dates.'); return; }
@@ -5574,17 +5567,16 @@ async function downloadReceptionReportPDF(){
     await loadScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js');
     await loadScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js');
   }catch(e){ toast('Could not load the PDF library — check internet and try again.'); return; }
-  const R = computeReceptionReport(from, to, who);
+  const R = computeReceptionReport(from, to);
   const {jsPDF} = window.jspdf; const doc = new jsPDF({unit:'mm', format:'a4'});
   const W=210, M=14, TEAL=[31,61,58], BRASS=[169,136,90], INK=[40,50,48], SOFT=[107,122,119];
   const d = iso => { if(!iso) return '-'; const t=new Date(iso+'T00:00:00'); return t.toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'2-digit'}); };
   const period = `${d(from)} to ${d(to)}`;
-  const who2 = who || 'All receptionists';
   doc.setFillColor(...TEAL); doc.rect(0,0,W,40,'F'); doc.setFillColor(...BRASS); doc.rect(0,40,W,1.2,'F');
   doc.setTextColor(255); doc.setFont('helvetica','bold'); doc.setFontSize(8); doc.text('SHREE HANUMANT BATH VILLA',M,11);
   doc.setFont('helvetica','normal'); doc.text('Generated '+d(todayStr()),W-M,11,{align:'right'});
   doc.setFont('helvetica','bold'); doc.setFontSize(22); doc.text('Reception Report',M,24);
-  doc.setFont('helvetica','normal'); doc.setFontSize(10); doc.setTextColor(215,225,222); doc.text(`${who2}  |  ${period}`,M,32);
+  doc.setFont('helvetica','normal'); doc.setFontSize(10); doc.setTextColor(215,225,222); doc.text(period,M,32);
   const full=R.s2.filter(x=>x.outcome==='Sale done').length, part=R.s2.length-full;
   const kpis=[[R.s1.length,'Customers who came\nin store (first visit)',[200,130,20]],[R.s2.length,'Sale / partial sale\n(first sale)',[40,120,80]],[R.s3.length,'Came in store,\nthen Lost',[176,58,46]]];
   const tw=(W-2*M-2*4)/3; let y=48;
@@ -5593,7 +5585,6 @@ async function downloadReceptionReportPDF(){
   doc.setFontSize(8.5); doc.setTextColor(...INK);
   doc.text(doc.splitTextToSize(`Not walk-ins, lead added on or before the visit. Each customer is counted once for the visit and once for the sale, ever (${full} sale(s), ${part} partial sale(s) first reported in this period).`,W-2*M),M,y);
   y+=9;
-  const who3 = r => [r.addedBy?('Added: '+r.addedBy):'', r.calledBy?('Called: '+r.calledBy):''].filter(Boolean).join('\n') || '-';
   const section=(n,title,sub,count,head,rows)=>{
     if(y>250){ doc.addPage(); y=20; }
     doc.setFont('helvetica','bold'); doc.setFontSize(12); doc.setTextColor(...TEAL); doc.text(`${String(n).padStart(2,'0')}  ${title}`,M,y); doc.text(String(count),W-M,y,{align:'right'});
@@ -5605,18 +5596,18 @@ async function downloadReceptionReportPDF(){
     y=doc.lastAutoTable.finalY+9;
   };
   section(1,'Came in Store (first visit)','Customers whose first visit to the store happened in this period. A customer is never counted for a visit twice.',R.s1.length,
-    ['#','Customer','Phone','Source','Lead added','Visited on','Reception','Team / salesperson'],
-    R.s1.map((x,i)=>[i+1,x.name,x.phone,x.src,d(x.added),d(x.date),who3(x),`${x.team}\n${x.sp}`]));
+    ['#','Customer','Phone','Source','Lead added','Visited on','Team / salesperson'],
+    R.s1.map((x,i)=>[i+1,x.name,x.phone,x.src,d(x.added),d(x.date),`${x.team}\n${x.sp}`]));
   section(2,'Sale Done / Partial Sale (first sale)','Customers whose first Sale or Partial Sale was reported in this period. Later partial / full sales for the same customer are not counted again.',R.s2.length,
-    ['#','Customer','Phone','Source','Lead added','First visit','Sale date','Outcome','Reception','Team / salesperson'],
-    R.s2.map((x,i)=>[i+1,x.name,x.phone,x.src,d(x.added),d(x.firstVisit),d(x.date),x.outcome,who3(x),`${x.team}\n${x.sp}`]));
+    ['#','Customer','Phone','Source','Lead added','First visit','Sale date','Outcome','Team / salesperson'],
+    R.s2.map((x,i)=>[i+1,x.name,x.phone,x.src,d(x.added),d(x.firstVisit),d(x.date),x.outcome,`${x.team}\n${x.sp}`]));
   section(3,'Came in Store, then Lost','Customers from the same group who came to the store and were then marked Lost by the sales team in this period.',R.s3.length,
-    ['#','Customer','Phone','Source','Lead added','First visit','Lost on','Reception','Team / salesperson','Reason'],
-    R.s3.map((x,i)=>[i+1,x.name,x.phone,x.src,d(x.added),d(x.firstVisit),d(x.date),who3(x),`${x.team}\n${x.sp}`,x.reason]));
+    ['#','Customer','Phone','Source','Lead added','First visit','Lost on','Team / salesperson','Reason'],
+    R.s3.map((x,i)=>[i+1,x.name,x.phone,x.src,d(x.added),d(x.firstVisit),d(x.date),`${x.team}\n${x.sp}`,x.reason]));
   const n=doc.getNumberOfPages();
-  for(let i=1;i<=n;i++){ doc.setPage(i); if(i>1){ doc.setFillColor(...TEAL); doc.rect(0,0,W,9,'F'); doc.setTextColor(255); doc.setFontSize(8); doc.text(`Reception Report  |  ${who2}  |  ${period}`,M,6); }
+  for(let i=1;i<=n;i++){ doc.setPage(i); if(i>1){ doc.setFillColor(...TEAL); doc.rect(0,0,W,9,'F'); doc.setTextColor(255); doc.setFontSize(8); doc.text(`Reception Report  |  ${period}`,M,6); }
     doc.setFontSize(7.5); doc.setTextColor(...SOFT); doc.text('SHBV Lead Manager  |  Confidential - internal use',M,290); doc.text(`Page ${i} of ${n}`,W-M,290,{align:'right'}); }
-  doc.save(`SHBV-Reception-Report-${(who||'All').replace(/[^A-Za-z0-9]+/g,'-')}-${from}_to_${to}.pdf`);
+  doc.save(`SHBV-Reception-Report-${from}_to_${to}.pdf`);
   toast(`Reception report: ${R.s1.length} visit(s), ${R.s2.length} sale(s), ${R.s3.length} lost.`);
 }
 function filteredLeadsToCSV(list){

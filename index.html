@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<script>window.__APP_VERSION_MARKER__ = '20261213080309';</script>
+<script>window.__APP_VERSION_MARKER__ = '20261213080935';</script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>SHBV Lead Manager</title>
@@ -5512,7 +5512,7 @@ async function downloadMarketingReportPDF(){
 }
 
 // ---- Reception Report: commission basis for Reception (Head only) ----
-// Each customer who was NOT a walk-in (marketing / digital ad / reference), whose lead was added on or before the day they
+// Each customer from Physical Marketing or Digital Ad (walk-ins and references do NOT count), whose lead was added on or before the day they
 // came in, counts ONCE for a store visit (the first visit ever) and ONCE for a sale (the first Sale / Partial Sale ever).
 // A visit in October and a sale in November count as one visit in October and one sale in November - never again.
 function computeReceptionReport(from, to){
@@ -5520,7 +5520,7 @@ function computeReceptionReport(from, to){
   const ms = x => new Date(x.timestamp).getTime();
   const s1=[], s2=[], s3=[];
   LEADS.forEach(l=>{
-    if(l.source==='Walk-in') return;
+    if(l.source!=='Physical Marketing' && l.source!=='Digital Ad') return; // Walk-in and Reference customers don't count
     const added = istDateOf(l.createdAt);
     let first=null, sale=null;
     (l.assignments||[]).forEach(a=>{
@@ -5529,7 +5529,7 @@ function computeReceptionReport(from, to){
         if((x.status==='sale'||x.status==='partial_sale') && (!sale || ms(x)<ms(sale.x))) sale={x,a};
       });
     });
-    const detail = l.source==='Reference' ? (l.referenceName||'') : sourceDetailName(l);
+    const detail = sourceDetailName(l);
     const base = (a)=>({name:l.name, phone:displayPhone(l.phone), src:l.source+(detail?' - '+detail:''), added,
       team:a?(TEAM_LABELS[a.team]||a.team):'', sp:a?(a.salesperson||''):'', firstVisit: first?istDateOf(first.x.timestamp):''});
     if(first){ const vd=istDateOf(first.x.timestamp); if(added<=vd && inR(vd)) s1.push(Object.assign(base(first.a),{date:vd, status:first.a.status})); }
@@ -5547,7 +5547,7 @@ function viewReceptionReportTab(){
   const t = new Date(Date.now()+19800000).toISOString().slice(0,10);
   return `
   <div class="section-title" style="margin-top:0;">📄 Reception Report</div>
-  <div class="helper">For Reception commission. Customers who came from Marketing, Digital Ad or Reference (not walk-ins), with the lead added on or before the visit. Each customer counts once for the visit and once for the sale, ever. Includes a Lost-after-visit list.</div>
+  <div class="helper">For Reception commission. Customers who came from Marketing or Digital Ad (not walk-ins or references), with the lead added on or before the visit. Each customer counts once for the visit and once for the sale, ever. Includes a Lost-after-visit list.</div>
   <div class="filter-row" style="align-items:center;">
     <label style="margin:0;font-size:12.5px;color:var(--ink-soft);font-weight:600;">From:</label>
     <input type="date" id="recRepFrom" value="${t.slice(0,8)}01" style="width:auto;">
@@ -5583,7 +5583,7 @@ async function downloadReceptionReportPDF(){
   kpis.forEach((k,i)=>{ const x=M+i*(tw+4); doc.setDrawColor(200,208,205); doc.roundedRect(x,y,tw,24,1.5,1.5,'S'); doc.setTextColor(...k[2]); doc.setFont('helvetica','bold'); doc.setFontSize(20); doc.text(String(k[0]),x+tw/2,y+10,{align:'center'}); doc.setFont('helvetica','normal'); doc.setFontSize(7.5); doc.setTextColor(...SOFT); doc.text(k[1].split('\n'),x+tw/2,y+15.5,{align:'center'}); });
   y+=31;
   doc.setFontSize(8.5); doc.setTextColor(...INK);
-  doc.text(doc.splitTextToSize(`Not walk-ins, lead added on or before the visit. Each customer is counted once for the visit and once for the sale, ever (${full} sale(s), ${part} partial sale(s) first reported in this period).`,W-2*M),M,y);
+  doc.text(doc.splitTextToSize(`Marketing and Digital Ad customers only (no walk-ins or references), lead added on or before the visit. Each customer is counted once for the visit and once for the sale, ever (${full} sale(s), ${part} partial sale(s) first reported in this period).`,W-2*M),M,y);
   y+=9;
   const section=(n,title,sub,count,head,rows)=>{
     if(y>250){ doc.addPage(); y=20; }
